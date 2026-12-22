@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-memory-kit"
-version = "0.3.3"
+version = "0.3.4"
 description = "Auditable, local-first long-term memory and context packing for AI agents. Zero dependencies."
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0" }

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.4
+- Roundtable review fix: confidence-gated fallback trigger (not only empty), configurable min_similarity.
+
 ## 0.3.3
 - Multi-stage fallback search (direct -> associative), labelled fallback_level; semantic similarity gate 0.30 prevents forced matches.
 
