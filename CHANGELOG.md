@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.3.4
-- Roundtable review fix: confidence-gated fallback trigger (not only empty), configurable min_similarity.
+- Design review fix: confidence-gated fallback trigger (not only empty), configurable min_similarity.
 
 ## 0.3.3
 - Multi-stage fallback search (direct -> associative), labelled fallback_level; semantic similarity gate 0.30 prevents forced matches.
@@ -14,7 +14,7 @@
 
 ## 0.3.0 — 2026-12-22
 
-- Brain-inspired, deterministic (roundtable-audited): spaced-
+- Brain-inspired, deterministic (design-audited): spaced-
   repetition stability (recalled memories decay slower, visible in
   score_parts), novelty salience at encoding, one-hop associative
   recall via rare shared tags (opt-in, capped below direct hits,
@@ -38,7 +38,7 @@
   usage reinforcement in score_parts, record_feedback (recorded,
   never auto-applied), similar() near-duplicate report,
   export_markdown audit snapshot.
-- 37 tests. Roundtable-audited against mem0/Graphiti/Letta/
+- 37 tests. Design-audited against mem0/Graphiti/Letta/
   LangMem/Cognee/Basic Memory; deliberately no LLM auto-extraction,
   no graph DB, no cloud sync.
 
