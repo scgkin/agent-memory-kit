@@ -472,13 +472,23 @@ class AgentMemory:
         placeholders = ",".join("?" * len(q_tokens))
         # Relevance comes from the inverted index (matched-token count),
         # never by re-tokenizing stored content.
-        rows = self._conn.execute(
-            f"SELECT m.*, COUNT(DISTINCT t.token) AS matched "
-            f"FROM memories m JOIN memory_tokens t ON t.memory_id=m.id "
-            f"WHERE t.token IN ({placeholders}) AND m.namespace=? "
-            f"GROUP BY m.id ORDER BY matched DESC, m.updated_at DESC "
-            f"LIMIT ?",
-            (*q_tokens, namespace, max(limit * 10, 500))).fetchall()
+        # Two-phase: aggregate on the token index first (fast even when
+        # common tokens match most rows), then fetch candidate rows.
+        cand = self._conn.execute(
+            f"SELECT memory_id, COUNT(DISTINCT token) AS matched "
+            f"FROM memory_tokens WHERE token IN ({placeholders}) "
+            f"GROUP BY memory_id ORDER BY matched DESC LIMIT ?",
+            (*q_tokens, max(limit * 20, 1000))).fetchall()
+        matched_by_id = {r["memory_id"]: r["matched"] for r in cand}
+        rows = []
+        if matched_by_id:
+            ids = list(matched_by_id)
+            id_ph = ",".join("?" * len(ids))
+            rows = [dict(r, matched=matched_by_id[r["id"]])
+                    for r in self._conn.execute(
+                        f"SELECT * FROM memories WHERE id IN ({id_ph}) "
+                        f"AND namespace=?", (*ids, namespace)).fetchall()]
+            rows.sort(key=lambda r: -r["matched"])
         now = time.time()
         scored = []
         for row in rows:
