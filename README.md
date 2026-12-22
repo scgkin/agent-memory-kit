@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-27%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
@@ -34,7 +34,8 @@ what was borrowed from mature systems and what was deliberately cut.
 - 🔍 **Explainable hybrid retrieval** — relevance + importance + recency
   decay, every hit returns its `score_parts` breakdown
 - ✏️ **Explicit correction** — `supersede()` marks old facts invalid
-  instead of overwriting; history stays queryable, `restore()` undoes it
+  instead of overwriting; history stays queryable, `restore()` cascades
+  downstream so a chain always has exactly one active head
 - 📦 **Context packing** — fit memories into a token budget by
   score-per-token, with the dropped list reported, wrapped as
   *untrusted data* against stored prompt injection
@@ -84,7 +85,9 @@ print(pack.tokens_used, len(pack.dropped))
 | `supersede(old_id, new_content)` / `restore(id)` | explicit correction with history, and its undo |
 | `forget(id)` / `prune_expired()` | physical deletion / TTL cleanup |
 | `recent()` / `duplicates()` / `stats()` | browse, near-duplicate report (never auto-merge), counts |
-| `export_json()` / `import_json(payload)` | validated, capped JSON round-trip |
+| `export_json()` / `import_json(payload)` | validated, capped, atomic JSON round-trip |
+| `explain(id)` / `forget_preview(id)` | static provenance + supersede chain / deletion impact |
+| `add(..., pinned=True)` | explicit pack priority, capped at 40% of the budget |
 
 One `AgentMemory` instance is safe to share across threads; file
 databases use WAL mode. Input is validated strictly and imports are
