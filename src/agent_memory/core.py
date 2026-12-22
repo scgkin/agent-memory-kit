@@ -215,6 +215,8 @@ class AgentMemory:
         require(old.status == "active",
                 "only an active memory can be superseded; "
                 "restore it first or supersede the chain head")
+        require(self._live(old, time.time()),
+                "cannot supersede an expired memory")
         require(kwargs.get("namespace", old.namespace) == old.namespace,
                 "supersede must stay in the same namespace")
         kwargs.setdefault("namespace", old.namespace)
@@ -225,11 +227,17 @@ class AgentMemory:
         if new.id == old.id:
             return new
         now = time.time()
+        # Atomic claim: only one concurrent supersede of the same head wins.
+        cur = self._conn.execute(
+            "UPDATE memories SET status='superseded', superseded_by_id=?, "
+            "updated_at=? WHERE id=? AND status='active'",
+            (new.id, now, old.id))
+        if cur.rowcount == 0:
+            self._conn.rollback()
+            self.forget(new.id)
+            raise ValueError("conflict: memory was already superseded")
         self._conn.execute(
             "UPDATE memories SET supersedes_id=? WHERE id=?", (old.id, new.id))
-        self._conn.execute(
-            "UPDATE memories SET status='superseded', superseded_by_id=?, "
-            "updated_at=? WHERE id=?", (new.id, now, old.id))
         self._conn.commit()
         return self.get(new.id)
 
