@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.2
+- Import dedupe: exact duplicates (namespace+kind+content) skipped by default.
+
 ## 0.3.1
 - Audit fix: stability now grows only on confirmed-helpful feedback, never on retrieval exposure; removed exposure usage boost.
 
