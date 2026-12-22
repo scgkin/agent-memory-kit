@@ -35,18 +35,18 @@ MEMORIES = [
      "rambling discussion about alpha deploy schedules and opinions " * 6,
      "episodic", 0.1) for i in range(6)]
 
-# (query, substring that a correct hit must contain or None for no-answer)
+# (query, substring a correct hit must contain or None, category)
 QUERIES = [
-    ("dark mode editor preference", "dark mode"),
-    ("alpha deploy docker", "docker compose"),
-    ("budget cap purchase", "500"),
-    ("深色模式", "深色"),
-    ("预算上限", "500"),
-    ("alpha rate limit", "100 requests"),
-    ("cat name", "Mochi"),
-    ("backup schedule", "3am"),
-    ("quantum teleportation research", None),
-    ("stock price prediction tomorrow", None),
+    ("dark mode editor preference", "dark mode", "preference"),
+    ("alpha deploy docker", "docker compose", "exact"),
+    ("budget cap purchase", "500", "exact"),
+    ("深色模式", "深色", "chinese"),
+    ("预算上限", "500", "chinese"),
+    ("alpha rate limit", "100 requests", "exact"),
+    ("cat name", "Mochi", "exact"),
+    ("backup schedule", "3am", "exact"),
+    ("quantum teleportation research", None, "no-answer"),
+    ("stock price prediction tomorrow", None, "no-answer"),
 ]
 
 BUDGET = 160
@@ -61,7 +61,7 @@ def build() -> AgentMemory:
 
 def recall_at_5(mem, weights=(0.6, 0.25, 0.15)):
     hits = total = false_recall = no_answer = 0
-    for query, needle in QUERIES:
+    for query, needle, _cat in QUERIES:
         results = mem.search(query, limit=5, weights=weights)
         if needle is None:
             no_answer += 1
@@ -76,7 +76,7 @@ def recall_at_5(mem, weights=(0.6, 0.25, 0.15)):
 
 def budget_hit_rate(mem, mode):
     hits = total = 0
-    for query, needle in QUERIES:
+    for query, needle, _cat in QUERIES:
         if needle is None:
             continue
         total += 1
@@ -115,6 +115,16 @@ def main():
     print(f"Budget hit rate  pack={budget_hit_rate(mem, 'pack'):.2f}  "
           f"topN-lexical={budget_hit_rate(mem, 'topn'):.2f}  "
           f"recent-N={budget_hit_rate(mem, 'recent'):.2f}")
+    by_cat = {}
+    for query, needle, cat in QUERIES:
+        results = mem.search(query, limit=5)
+        ok = (not results) if needle is None else any(
+            needle in r.content for r in results)
+        hit, n = by_cat.get(cat, (0, 0))
+        by_cat[cat] = (hit + ok, n + 1)
+    for cat in sorted(by_cat):
+        hit, n = by_cat[cat]
+        print(f"  category {cat}: {hit}/{n}")
     print("Note: small hand-written synthetic set; exploratory only.")
 
 
