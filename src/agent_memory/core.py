@@ -466,18 +466,17 @@ class AgentMemory:
                     and item.valid_from > as_of:
                 continue
             relevance = row["matched"] / len(q_tokens)
-            # Spaced repetition: recalled memories decay slower.
-            stability = 1.0 + min(math.log1p(item.access_count), 3.0)
+            # Stability grows only on confirmed-helpful feedback,
+            # never on mere retrieval exposure (roundtable audit:
+            # exposure != successful recall, else noise self-reinforces).
+            helpful = self._helpful_counts().get(item.id, 0)
+            stability = 1.0 + min(math.log1p(helpful), 3.0)
             item.score, item.score_parts = score_memory(
                 relevance, item.importance,
                 (now - item.updated_at) / 86400,
                 half_life_days * stability, weights)
             item.score_parts["stability"] = round(stability, 3)
-            # Deterministic reinforcement: often-recalled memories get
-            # a small capped boost, visible in score_parts.
-            usage = min(item.access_count, 20) * 0.002
-            item.score += usage
-            item.score_parts["usage"] = round(usage, 4)
+            item.score_parts["confirmed_helpful"] = helpful
             scored.append(item)
         scored.sort(key=lambda i: (-i.score, -i.updated_at))
         if semantic and self.embedder is not None:
@@ -494,6 +493,14 @@ class AgentMemory:
                     (item.id,))
             self._conn.commit()
         return results
+
+    def _helpful_counts(self) -> dict:
+        if getattr(self, "_helpful_cache", None) is None:
+            self._helpful_cache = {
+                r["memory_id"]: r["n"] for r in self._conn.execute(
+                    "SELECT memory_id, COUNT(*) n FROM memory_feedback "
+                    "WHERE helpful=1 GROUP BY memory_id")}
+        return self._helpful_cache
 
     def _fuse_semantic(self, query, lexical, namespace, kind,
                        include_superseded, now, half_life_days, weights):
@@ -781,6 +788,7 @@ class AgentMemory:
             "INSERT INTO memory_feedback VALUES (?,?,?)",
             (memory_id, int(bool(helpful)), time.time()))
         self._conn.commit()
+        self._helpful_cache = None
         return True
 
     @_locked

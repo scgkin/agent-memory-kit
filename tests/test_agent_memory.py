@@ -24,7 +24,7 @@ class TestAgentMemory(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("dark mode", hits[0].content)
         self.assertEqual(set(hits[0].score_parts),
-                         {"relevance", "importance", "recency", "usage", "stability"})
+                         {"relevance", "importance", "recency", "stability", "confirmed_helpful"})
 
     def test_namespace_isolation(self):
         self.mem.add("secret alpha project", namespace="alice")
@@ -399,14 +399,17 @@ class TestSmartLayer(unittest.TestCase):
 
 
 class TestBrainInspired(unittest.TestCase):
-    def test_stability_grows_with_access(self):
+    def test_stability_grows_only_with_confirmed_feedback(self):
         mem = AgentMemory()
         item = mem.add("用户偏好深色模式")
         mem._conn.execute(
             "UPDATE memories SET access_count=20 WHERE id=?", (item.id,))
         mem._conn.commit()
-        hit = mem.search("深色模式")[0]
-        self.assertGreater(hit.score_parts["stability"], 2.0)
+        # Exposure alone must not raise stability (audit finding).
+        self.assertEqual(mem.search("深色模式")[0].score_parts["stability"], 1.0)
+        for _ in range(5):
+            mem.record_feedback(item.id, helpful=True)
+        self.assertGreater(mem.search("深色模式")[0].score_parts["stability"], 2.0)
         mem.close()
 
     def test_associative_one_hop_capped(self):
