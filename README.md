@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-19%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
