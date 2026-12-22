@@ -872,7 +872,7 @@ class AgentMemory:
         return json.dumps(items, ensure_ascii=False, indent=2)
 
     @_locked
-    def import_json(self, payload: str) -> int:
+    def import_json(self, payload: str, *, dedupe: bool = True) -> int:
         data = json.loads(payload)
         if not isinstance(data, list) or len(data) > MAX_IMPORT_ITEMS:
             raise ValueError(f"expected a list of <= {MAX_IMPORT_ITEMS} items")
@@ -904,8 +904,18 @@ class AgentMemory:
                 "tags": tags, "importance": float(importance),
                 "source": str(raw.get("source", "")), "metadata": metadata}))
         added_ids = []
+        seen = set()
+        if dedupe:
+            seen = {(r["namespace"], r["kind"], r["content"].strip())
+                    for r in self._conn.execute(
+                        "SELECT namespace, kind, content FROM memories "
+                        "WHERE status='active'")}
         try:
             for content, kwargs in prepared:
+                key = (kwargs["namespace"], kwargs["kind"], content.strip())
+                if dedupe and key in seen:
+                    continue  # exact duplicate: skip, never duplicate
+                seen.add(key)
                 added_ids.append(self.add(content, **kwargs).id)
         except Exception:
             for mid in added_ids:  # roll the whole import back
@@ -917,4 +927,4 @@ class AgentMemory:
                     "DELETE FROM memory_tokens WHERE memory_id=?", (mid,))
             self._conn.commit()
             raise
-        return len(prepared)
+        return len(added_ids)
