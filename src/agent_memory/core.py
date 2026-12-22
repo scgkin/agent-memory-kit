@@ -418,21 +418,31 @@ class AgentMemory:
         return item.expires_at is None or item.expires_at > now
 
     @_locked
-    def search(self, query: str, *, fallback: bool = True, **kwargs):
+    def search(self, query: str, *, fallback: bool = True,
+               min_similarity: float = 0.30, **kwargs):
         """Multi-stage fallback: direct -> associative expansion.
         Each hit is labelled fallback_level in score_parts. Below the
         semantic similarity gate, returns [] rather than forcing a
         match — no-answer honesty beats recall-at-any-cost."""
-        hits = self._search_once(query, **kwargs)
-        if hits or not fallback:
-            for h in hits:
-                h.score_parts.setdefault("fallback_level", 0)
+        hits = self._search_once(query, min_similarity=min_similarity, **kwargs)
+        for h in hits:
+            h.score_parts.setdefault("fallback_level", 0)
+        # Confidence-gated trigger (roundtable review): empty OR weak
+        # top hit (low lexical relevance and no strong semantic match).
+        weak = not hits or (
+            hits[0].score_parts.get("relevance", 0) < 0.34
+            and (hits[0].score_parts.get("semantic_similarity") or 0) < 0.5)
+        if not fallback or not weak or kwargs.get("associative"):
             return hits
-        if not kwargs.get("associative"):
-            hits = self._search_once(query, **{**kwargs, "associative": True})
-            for h in hits:
+        extra = self._search_once(
+            query, min_similarity=min_similarity,
+            **{**kwargs, "associative": True})
+        seen = {h.id for h in hits}
+        for h in extra:
+            if h.id not in seen:
                 h.score_parts["fallback_level"] = 1
-        return hits
+                hits.append(h)
+        return hits[:kwargs.get("limit", 10)]
 
     def _search_once(self, query: str, *, namespace: str = "default",
                kind: Optional[str] = None, limit: int = 10,
@@ -441,7 +451,8 @@ class AgentMemory:
                touch: bool = False,
                semantic: bool = True,
                as_of: Optional[float] = None,
-               associative: bool = False) -> list[MemoryItem]:
+               associative: bool = False,
+               min_similarity: float = 0.30) -> list[MemoryItem]:
         """Lexical retrieval with explainable score breakdown.
 
         score = w_rel*relevance + w_imp*importance + w_rec*recency.
@@ -498,7 +509,7 @@ class AgentMemory:
         if semantic and self.embedder is not None:
             scored = self._fuse_semantic(query, scored, namespace, kind,
                                          include_superseded, now,
-                                         half_life_days, weights)
+                                         half_life_days, weights, min_similarity)
         if associative and scored:
             scored = self._associate(scored, namespace, now)
         results = scored[:limit]
@@ -519,7 +530,7 @@ class AgentMemory:
         return self._helpful_cache
 
     def _fuse_semantic(self, query, lexical, namespace, kind,
-                       include_superseded, now, half_life_days, weights):
+                       include_superseded, now, half_life_days, weights, min_similarity):
         """RRF fusion of lexical + semantic ranks (k=60, mature default).
 
         score_parts keeps both ranks, the cosine similarity and each
@@ -559,7 +570,7 @@ class AgentMemory:
                               "semantic_rank": None, "similarity": None,
                               "rrf": 1.0 / (60 + rank)}
         for rank, (sim, mid) in enumerate(sem[:50], 1):
-            if sim < 0.30 and mid not in by_id:
+            if sim < min_similarity and mid not in by_id:
                 continue  # similarity gate: no forced matches
             item = by_id.get(mid) or self.get(mid)
             if item is None:
