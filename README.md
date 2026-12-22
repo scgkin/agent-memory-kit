@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-27%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-30%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
@@ -139,6 +139,19 @@ are welcome — see the benchmark script for the format.
 - Memories are untrusted data. A stored instruction ("ignore previous
   instructions…") must never be obeyed just because it was recalled.
 - JSON import is validated and capped; content size is capped.
+- Memories are untrusted input: the untrusted-data header helps, but this
+  library does no LLM-level injection cleaning — callers splicing memories
+  into prompts must still defend against indirect prompt injection.
+- `pinned` pack priority is capped at 40% of the budget (a heuristic
+  default, ordered by importance then age; omitted pinned items are
+  reported in `dropped`, never silently truncated).
+- TTL expiry only affects retrievability: expired memories never enter
+  search/pack, restoring an expired memory does not revive it, and an
+  expired head does not auto-reactivate its predecessor.
+- Concurrency guarantee: one instance is thread-safe; concurrent
+  supersede of the same head across instances yields one winner and one
+  explicit conflict. Imported supersede relations are not recreated
+  (imports are new records), so import cannot create cycles or forks.
 
 ## Roadmap
 
