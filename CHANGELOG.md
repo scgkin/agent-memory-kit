@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.3
+- Multi-stage fallback search (direct -> associative), labelled fallback_level; semantic similarity gate 0.30 prevents forced matches.
+
 ## 0.3.2
 - Import dedupe: exact duplicates (namespace+kind+content) skipped by default.
 
