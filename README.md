@@ -179,7 +179,7 @@ hybrid retrieval — lexical + semantic dual recall fused with RRF
 (`lexical_rank`, `semantic_rank`, `semantic_similarity`, `rrf`):
 
 ```bash
-pip install "agent-memory-kit[semantic]"
+pip install -e ".[semantic]"   # from a clone; not on PyPI
 ```
 
 ```python
