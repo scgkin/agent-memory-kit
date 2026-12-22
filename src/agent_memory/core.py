@@ -194,11 +194,22 @@ class AgentMemory:
             "AND status='active'", (namespace, content)).fetchone()
         if row is not None:
             return self._row_to_item(row)  # exact duplicate: no silent boost
+        meta = dict(metadata or {})
+        if self.embedder is not None and "salience" not in meta:
+            vec = normalize(self.embedder.embed([content])[0])
+            best = 0.0
+            for r in self._conn.execute(
+                    "SELECT e.vector FROM memory_embeddings e "
+                    "JOIN memories m ON m.id=e.memory_id "
+                    "WHERE m.namespace=? AND e.model_id=?",
+                    (namespace, self.embedder.model_id)):
+                best = max(best, dot_blob(vec, r["vector"]))
+            meta["salience"] = round(1.0 - best, 4)  # novelty at encoding
         item = MemoryItem(
             id=uuid.uuid4().hex[:12], content=content, kind=kind,
             namespace=namespace, tags=tags,
             importance=min(1.0, max(0.0, float(importance))),
-            source=source, metadata=dict(metadata or {}),
+            source=source, metadata=meta,
             created_at=now, updated_at=now,
             expires_at=(now + ttl_days * 86400) if ttl_days else None,
             pinned=bool(pinned), valid_from=valid_from)
@@ -413,7 +424,8 @@ class AgentMemory:
                weights: tuple[float, float, float] = (0.6, 0.25, 0.15),
                touch: bool = False,
                semantic: bool = True,
-               as_of: Optional[float] = None) -> list[MemoryItem]:
+               as_of: Optional[float] = None,
+               associative: bool = False) -> list[MemoryItem]:
         """Lexical retrieval with explainable score breakdown.
 
         score = w_rel*relevance + w_imp*importance + w_rec*recency.
@@ -454,9 +466,13 @@ class AgentMemory:
                     and item.valid_from > as_of:
                 continue
             relevance = row["matched"] / len(q_tokens)
+            # Spaced repetition: recalled memories decay slower.
+            stability = 1.0 + min(math.log1p(item.access_count), 3.0)
             item.score, item.score_parts = score_memory(
                 relevance, item.importance,
-                (now - item.updated_at) / 86400, half_life_days, weights)
+                (now - item.updated_at) / 86400,
+                half_life_days * stability, weights)
+            item.score_parts["stability"] = round(stability, 3)
             # Deterministic reinforcement: often-recalled memories get
             # a small capped boost, visible in score_parts.
             usage = min(item.access_count, 20) * 0.002
@@ -468,6 +484,8 @@ class AgentMemory:
             scored = self._fuse_semantic(query, scored, namespace, kind,
                                          include_superseded, now,
                                          half_life_days, weights)
+        if associative and scored:
+            scored = self._associate(scored, namespace, now)
         results = scored[:limit]
         if touch:
             for item in results:
@@ -544,6 +562,90 @@ class AgentMemory:
             out.append(it)
         out.sort(key=lambda i: (-i.score, -i.updated_at))
         return out
+
+    def _associate(self, scored, namespace, now):
+        """One-hop spreading activation via rare shared tags.
+
+        Gates: only from direct hits, rare tags only (IDF-style cap),
+        association score capped below every direct hit, labelled in
+        score_parts. Never modifies stored facts.
+        """
+        direct_ids = {i.id for i in scored}
+        floor = min(i.score for i in scored)
+        tag_freq = {}
+        for item in scored[:10]:
+            for tag in item.tags:
+                tag_freq[tag] = tag_freq.get(tag, 0) + 1
+        rare = [tag for tag, n in tag_freq.items() if n <= 3]
+        if not rare:
+            return scored
+        total = self._conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE namespace=? "
+            "AND status='active'", (namespace,)).fetchone()[0]
+        cap = max(5, total // 20)  # tag in >5% of memories is generic
+        neighbours = {}
+        for item in scored[:10]:
+            for tag in item.tags:
+                if tag not in rare:
+                    continue
+                rows = self._conn.execute(
+                    "SELECT m.* FROM memories m WHERE m.namespace=? "
+                    "AND m.status='active' AND m.tags LIKE ?",
+                    (namespace, f'%"{tag}"%')).fetchall()
+                if len(rows) > cap:
+                    continue
+                for row in rows:
+                    nb = self._row_to_item(row)
+                    if nb.id in direct_ids or not self._live(nb, now):
+                        continue
+                    if tag not in nb.tags:
+                        continue
+                    prev = neighbours.get(nb.id, (nb, 0.0))[1]
+                    neighbours[nb.id] = (nb, max(prev, item.score * 0.25))
+        for nb, assoc in neighbours.values():
+            nb.score = min(assoc, floor * 0.99) if floor > 0 else assoc
+            nb.score_parts = {"association": round(nb.score, 6),
+                              "via": "shared-rare-tag"}
+            scored.append(nb)
+        scored.sort(key=lambda i: (-i.score, -i.updated_at))
+        return scored
+
+    @_locked
+    def consolidate(self, *, namespace: str = "default",
+                    dry_run: bool = True) -> dict:
+        """Brain-inspired offline consolidation, deterministic version.
+
+        Report-only by default: duplicate candidates, stale unused
+        memories, promotion candidates (episodic recalled often),
+        expired rows. Never rewrites or merges facts automatically.
+        dry_run=False only prunes already-expired rows.
+        """
+        now = time.time()
+        rows = self._conn.execute(
+            "SELECT * FROM memories WHERE namespace=?", (namespace,)
+        ).fetchall()
+        items = [self._row_to_item(r) for r in rows]
+        expired = [i.id for i in items if not self._live(i, now)]
+        stale = [i.id for i in items
+                 if i.status == "active" and self._live(i, now)
+                 and i.access_count == 0 and not i.pinned
+                 and now - i.created_at > 90 * 86400
+                 and i.importance < 0.4]
+        promote = [i.id for i in items
+                   if i.kind == "episodic" and i.status == "active"
+                   and i.access_count >= 5]
+        report = {
+            "dry_run": dry_run,
+            "expired": expired,
+            "stale_unused": stale,
+            "promotion_candidates": promote,
+            "duplicate_pairs": [(a.id, b.id, s) for a, b, s in
+                                self.duplicates(namespace=namespace)],
+            "note": "candidates only; no fact is rewritten or merged",
+        }
+        if not dry_run:
+            report["pruned_expired"] = self.prune_expired()
+        return report
 
     @_locked
     def semantic_status(self) -> dict:

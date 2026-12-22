@@ -24,7 +24,7 @@ class TestAgentMemory(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("dark mode", hits[0].content)
         self.assertEqual(set(hits[0].score_parts),
-                         {"relevance", "importance", "recency", "usage"})
+                         {"relevance", "importance", "recency", "usage", "stability"})
 
     def test_namespace_isolation(self):
         self.mem.add("secret alpha project", namespace="alice")
@@ -395,4 +395,46 @@ class TestSmartLayer(unittest.TestCase):
         sims = mem.similar(a.id, threshold=0.9)
         self.assertEqual(len(sims), 1)
         self.assertIn("川菜", sims[0]["content"])
+        mem.close()
+
+
+class TestBrainInspired(unittest.TestCase):
+    def test_stability_grows_with_access(self):
+        mem = AgentMemory()
+        item = mem.add("用户偏好深色模式")
+        mem._conn.execute(
+            "UPDATE memories SET access_count=20 WHERE id=?", (item.id,))
+        mem._conn.commit()
+        hit = mem.search("深色模式")[0]
+        self.assertGreater(hit.score_parts["stability"], 2.0)
+        mem.close()
+
+    def test_associative_one_hop_capped(self):
+        mem = AgentMemory()
+        mem.add("项目用 PostgreSQL 数据库", tags=["proj-x"])
+        mem.add("项目部署在自贡机房", tags=["proj-x"])
+        mem.add("无关的天气记录", tags=["weather"])
+        hits = mem.search("PostgreSQL", associative=True)
+        contents = [h.content for h in hits]
+        self.assertIn("项目部署在自贡机房", contents)
+        self.assertNotIn("无关的天气记录", contents)
+        assoc = [h for h in hits if "association" in h.score_parts]
+        direct = [h for h in hits if "association" not in h.score_parts]
+        self.assertLess(assoc[0].score, direct[0].score)
+        mem.close()
+
+    def test_consolidate_report_only(self):
+        mem = AgentMemory()
+        mem.add("旧的情节记录")
+        report = mem.consolidate()
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(mem.stats()["total"], 1)  # nothing deleted
+        mem.close()
+
+    def test_salience_novelty_at_encoding(self):
+        mem = AgentMemory(embedder=FakeEmbedder())
+        first = mem.add("他无辣不欢")
+        second = mem.add("爱吃川菜的人")
+        self.assertEqual(first.metadata["salience"], 1.0)
+        self.assertLess(second.metadata["salience"], 0.5)
         mem.close()
