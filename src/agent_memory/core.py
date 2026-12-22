@@ -418,7 +418,23 @@ class AgentMemory:
         return item.expires_at is None or item.expires_at > now
 
     @_locked
-    def search(self, query: str, *, namespace: str = "default",
+    def search(self, query: str, *, fallback: bool = True, **kwargs):
+        """Multi-stage fallback: direct -> associative expansion.
+        Each hit is labelled fallback_level in score_parts. Below the
+        semantic similarity gate, returns [] rather than forcing a
+        match — no-answer honesty beats recall-at-any-cost."""
+        hits = self._search_once(query, **kwargs)
+        if hits or not fallback:
+            for h in hits:
+                h.score_parts.setdefault("fallback_level", 0)
+            return hits
+        if not kwargs.get("associative"):
+            hits = self._search_once(query, **{**kwargs, "associative": True})
+            for h in hits:
+                h.score_parts["fallback_level"] = 1
+        return hits
+
+    def _search_once(self, query: str, *, namespace: str = "default",
                kind: Optional[str] = None, limit: int = 10,
                half_life_days: float = 30.0, include_superseded: bool = False,
                weights: tuple[float, float, float] = (0.6, 0.25, 0.15),
@@ -543,6 +559,8 @@ class AgentMemory:
                               "semantic_rank": None, "similarity": None,
                               "rrf": 1.0 / (60 + rank)}
         for rank, (sim, mid) in enumerate(sem[:50], 1):
+            if sim < 0.30 and mid not in by_id:
+                continue  # similarity gate: no forced matches
             item = by_id.get(mid) or self.get(mid)
             if item is None:
                 continue
