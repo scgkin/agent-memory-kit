@@ -5,10 +5,12 @@
 
 智能体长期记忆与上下文工程的轻量基线：本地优先、零依赖、可审计、可删除。
 
+🌐 [English](README.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
+
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-30%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-42%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
