@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.1
+- Audit fix: stability now grows only on confirmed-helpful feedback, never on retrieval exposure; removed exposure usage boost.
+
 ## 0.3.0 — 2026-12-22
 
 - Brain-inspired, deterministic (roundtable-audited): spaced-
