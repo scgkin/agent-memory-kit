@@ -2,7 +2,7 @@
 
 > 可审计、本地优先的智能体长期记忆与上下文打包。零依赖，一个 SQLite 文件，每次召回都可解释。
 
-🌐 [English](README.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
+🌐 [English](README.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md) · [한국어](README.ko.md)
 
 **硬约束：记忆绝对不出本地；聪明、不臃肿、反应快要准。**
 
