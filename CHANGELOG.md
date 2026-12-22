@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.5
+- Stress-test fix: two-phase lexical search (token-index aggregate first); fuzzy search at 20k memories 600ms -> ~88ms p50.
+
 ## 0.3.4
 - Design review fix: confidence-gated fallback trigger (not only empty), configurable min_similarity.
 

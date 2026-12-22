@@ -3,7 +3,6 @@
 > Auditable, local-first long-term memory and context packing for AI agents.
 > Zero dependencies. One SQLite file. Every retrieval decision explainable.
 
-智能体长期记忆与上下文工程的轻量基线：本地优先、零依赖、可审计、可删除。
 
 🌐 [English](README.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md) · [한국어](README.ko.md)
 
