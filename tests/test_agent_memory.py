@@ -24,7 +24,7 @@ class TestAgentMemory(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("dark mode", hits[0].content)
         self.assertEqual(set(hits[0].score_parts),
-                         {"relevance", "importance", "recency"})
+                         {"relevance", "importance", "recency", "usage"})
 
     def test_namespace_isolation(self):
         self.mem.add("secret alpha project", namespace="alice")
@@ -316,4 +316,83 @@ class TestMcpAdapter(unittest.TestCase):
         denied = mod.handle(mem, {"id": 3, "method": "tools/call", "params": {
             "name": "memory_search", "arguments": {"query": "x"}}})
         self.assertIn("error", denied)
+        mem.close()
+
+
+class FakeEmbedder:
+    """Deterministic concept vectors: paraphrases share a concept."""
+    model_id = "fake-test"
+    dim = 3
+    CONCEPTS = [("川菜", "无辣不欢"), ("猫", "喵星人"), ("咖啡", "拿铁")]
+
+    def embed(self, texts):
+        out = []
+        for t in texts:
+            out.append([1.0 if any(w in t for w in c) else 0.0
+                        for c in self.CONCEPTS])
+        return out
+
+
+class TestSemanticLayer(unittest.TestCase):
+    def setUp(self):
+        self.mem = AgentMemory(embedder=FakeEmbedder())
+        self.mem.add("他无辣不欢", kind="semantic")
+        self.mem.add("家里养了喵星人", kind="semantic")
+
+    def tearDown(self):
+        self.mem.close()
+
+    def test_paraphrase_recall_via_semantic(self):
+        hits = self.mem.search("爱吃川菜吗")
+        self.assertTrue(hits and "无辣不欢" in hits[0].content)
+        self.assertIsNotNone(hits[0].score_parts["semantic_rank"])
+
+    def test_semantic_off_is_pure_lexical(self):
+        hits = self.mem.search("爱吃川菜吗", semantic=False)
+        self.assertFalse(any("无辣不欢" in h.content for h in hits))
+
+    def test_forget_removes_vector_and_status(self):
+        self.assertEqual(self.mem.semantic_status()["embedded"], 2)
+        item = self.mem.search("喵星人")[0]
+        self.mem.forget(item.id)
+        self.assertEqual(self.mem.semantic_status()["embedded"], 1)
+
+    def test_reindex_and_model_isolation(self):
+        self.assertEqual(self.mem.reindex_embeddings(), 2)
+        self.mem.embedder = FakeEmbedder()
+        self.mem.embedder.model_id = "other-model"
+        hits = self.mem.search("爱吃川菜吗")  # old vectors not mixed
+        self.assertFalse(any(h.score_parts.get("semantic_rank")
+                             for h in hits))
+
+
+class TestSmartLayer(unittest.TestCase):
+    def test_valid_from_as_of(self):
+        mem = AgentMemory()
+        mem.add("用户搬到成都", valid_from=2000.0)
+        mem.add("用户住在自贡", valid_from=1000.0)
+        hits = mem.search("用户", as_of=1500.0)
+        self.assertEqual([h.content for h in hits], ["用户住在自贡"])
+        mem.close()
+
+    def test_feedback_and_markdown_export(self):
+        mem = AgentMemory()
+        item = mem.add("用户喜欢拿铁", source="chat")
+        self.assertTrue(mem.record_feedback(item.id, True))
+        self.assertFalse(mem.record_feedback("missing", True))
+        self.assertEqual(mem.stats()["feedback"],
+                         {"helpful": 1, "total": 1})
+        md = mem.export_markdown()
+        self.assertIn("用户喜欢拿铁", md)
+        self.assertIn("source=chat", md)
+        mem.close()
+
+    def test_similar_near_duplicates(self):
+        mem = AgentMemory(embedder=FakeEmbedder())
+        a = mem.add("他无辣不欢")
+        mem.add("爱吃川菜的人")
+        mem.add("家里养了喵星人")
+        sims = mem.similar(a.id, threshold=0.9)
+        self.assertEqual(len(sims), 1)
+        self.assertIn("川菜", sims[0]["content"])
         mem.close()
