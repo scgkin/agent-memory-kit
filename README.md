@@ -218,11 +218,12 @@ not biomimicry theatre:
 - **Retrieval**: `search(..., associative=True)` one-hop spreading
   activation via rare shared tags, capped below direct hits and
   labelled `association` in `score_parts`.
-- **Forgetting curve**: spaced repetition — stability grows with
-  recall count, so used memories decay slower (`stability` in
+- **Forgetting curve**: spaced repetition — stability grows only
+  with confirmed-helpful feedback (retrieval exposure alone never
+  reinforces), so proven memories decay slower (`stability` in
   `score_parts`).
 - **Working memory**: `pack_context()` budget selection with
   pinned priority cap.
 
-Deliberately not simulated: emotion guessing, automatic merging,
+Explicit non-goals (by design, not missing features): emotion guessing, automatic merging,
 reconstructive rewriting of stored facts.
