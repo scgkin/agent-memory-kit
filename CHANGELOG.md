@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-22
+
+- Brain-inspired, deterministic (roundtable-audited): spaced-
+  repetition stability (recalled memories decay slower, visible in
+  score_parts), novelty salience at encoding, one-hop associative
+  recall via rare shared tags (opt-in, capped below direct hits,
+  labelled), consolidate() offline report (duplicates/stale/
+  promotion/expired candidates, dry-run by default, never rewrites
+  facts). Deliberately no emotion guessing, no auto-merge, no
+  reconstructive rewriting.
+- 41 tests.
+
 ## 0.2.0 — 2026-12-22
 
 - Optional local semantic layer (`[semantic]` extra, fastembed +

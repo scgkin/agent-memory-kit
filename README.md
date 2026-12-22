@@ -203,3 +203,26 @@ or with `search(..., semantic=False)` — retrieval is pure lexical.
 Measured on an 8-case Chinese paraphrase set: lexical top-3 3/8,
 hybrid top-3 8/8, ~23 ms/query (small synthetic set, not a
 general benchmark claim).
+
+
+## Brain-inspired mechanisms (deterministic)
+
+Borrowed from how human memory works, mapped to auditable rules —
+not biomimicry theatre:
+
+- **Encoding**: novelty `salience` (1 − max similarity to existing
+  memories) recorded at write time when the semantic layer is on.
+- **Consolidation**: `consolidate()` offline report — duplicate,
+  stale-unused, promotion and expired candidates. Dry-run by
+  default; it never rewrites or merges facts.
+- **Retrieval**: `search(..., associative=True)` one-hop spreading
+  activation via rare shared tags, capped below direct hits and
+  labelled `association` in `score_parts`.
+- **Forgetting curve**: spaced repetition — stability grows with
+  recall count, so used memories decay slower (`stability` in
+  `score_parts`).
+- **Working memory**: `pack_context()` budget selection with
+  pinned priority cap.
+
+Deliberately not simulated: emotion guessing, automatic merging,
+reconstructive rewriting of stored facts.
