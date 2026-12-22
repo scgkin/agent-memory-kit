@@ -169,3 +169,37 @@ noncommercial use is permitted; commercial use requires separate
 permission from the copyright holder.
 
 本项目禁止商用：仅允许个人、研究、学习等非商业用途，商业使用须另行取得版权方许可。
+
+
+## Hybrid semantic search (optional, local-only)
+
+Core stays zero-dependency. Install the optional extra for mature
+hybrid retrieval — lexical + semantic dual recall fused with RRF
+(k=60), every hit still carrying auditable `score_parts`
+(`lexical_rank`, `semantic_rank`, `semantic_similarity`, `rrf`):
+
+```bash
+pip install "agent-memory-kit[semantic]"
+```
+
+```python
+from agent_memory import AgentMemory
+from agent_memory.semantic import FastEmbedProvider
+
+mem = AgentMemory("memory.db", embedder=FastEmbedProvider())
+mem.add("用户无辣不欢", kind="semantic")
+mem.search("他饮食口味偏重吗")   # paraphrase recall, fully local
+mem.semantic_status()            # enabled / model / coverage
+mem.reindex_embeddings()         # after switching models
+```
+
+Default model `BAAI/bge-small-zh-v1.5` (512-dim, ~90 MB, MIT) runs
+locally via ONNX (fastembed); memories never leave the machine.
+First use downloads the model once, then it works offline. Vectors
+live in the same SQLite file (float32 BLOB, exact cosine scan),
+deleted in the same transaction as `forget()`, and vectors from a
+different model are never mixed into a query. Without the extra —
+or with `search(..., semantic=False)` — retrieval is pure lexical.
+Measured on an 8-case Chinese paraphrase set: lexical top-3 3/8,
+hybrid top-3 8/8, ~23 ms/query (small synthetic set, not a
+general benchmark claim).
