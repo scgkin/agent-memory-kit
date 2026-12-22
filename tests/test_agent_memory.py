@@ -398,6 +398,16 @@ class TestSmartLayer(unittest.TestCase):
         mem.close()
 
 
+class TestImportDedupe(unittest.TestCase):
+    def test_import_skips_exact_duplicates(self):
+        mem = AgentMemory()
+        mem.add("用户偏好深色模式", kind="semantic")
+        payload = mem.export_json()
+        self.assertEqual(mem.import_json(payload), 0)  # all duplicates
+        self.assertEqual(mem.import_json(payload, dedupe=False), 1)
+        mem.close()
+
+
 class TestBrainInspired(unittest.TestCase):
     def test_stability_grows_only_with_confirmed_feedback(self):
         mem = AgentMemory()
