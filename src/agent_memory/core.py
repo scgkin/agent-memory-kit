@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from .scoring import estimate_tokens, score_memory, tokenize
+from .semantic import dot_blob, normalize, pack_vector, sketch
 from .validation import KINDS, check_kind, check_limit, require
 
 STATUSES = ("active", "superseded")
@@ -52,6 +53,7 @@ class MemoryItem:
     expires_at: Optional[float] = None
     access_count: int = 0
     pinned: bool = False
+    valid_from: Optional[float] = None  # when the fact became true
     score: float = 0.0
     score_parts: dict = field(default_factory=dict)
 
@@ -80,7 +82,11 @@ def _locked(fn):
 class AgentMemory:
     """SQLite-backed long-term memory. Namespace is partitioning, not auth."""
 
-    def __init__(self, db_path: str | Path = ":memory:"):
+    def __init__(self, db_path: str | Path = ":memory:", embedder=None):
+        """embedder: optional EmbeddingProvider for hybrid semantic
+        search. None (default) = pure lexical, zero dependencies."""
+        self.embedder = embedder
+        self._qcache: dict[str, list[float]] = {}
         self.db_path = str(db_path)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -118,10 +124,26 @@ class AgentMemory:
             "PRIMARY KEY (token, memory_id))"
         )
         c.execute("CREATE INDEX IF NOT EXISTS idx_tok ON memory_tokens(token)")
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS memory_embeddings ("
+            "memory_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, "
+            "dim INTEGER NOT NULL, vector BLOB NOT NULL, "
+            "sketch BLOB, updated_at REAL NOT NULL)")
+        ecols = {r[1] for r in c.execute(
+            "PRAGMA table_info(memory_embeddings)")}
+        if "sketch" not in ecols:
+            c.execute("ALTER TABLE memory_embeddings "
+                      "ADD COLUMN sketch BLOB")
         cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
         if "pinned" not in cols:  # migrate databases from before pinned
             c.execute("ALTER TABLE memories ADD COLUMN "
                       "pinned INTEGER NOT NULL DEFAULT 0")
+        if "valid_from" not in cols:
+            c.execute("ALTER TABLE memories ADD COLUMN valid_from REAL")
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS memory_feedback ("
+            "memory_id TEXT NOT NULL, helpful INTEGER NOT NULL, "
+            "created_at REAL NOT NULL)")
         c.commit()
 
     @_locked
@@ -140,7 +162,8 @@ class AgentMemory:
             namespace: str = "default", tags: Optional[Iterable[str]] = None,
             importance: float = 0.5, ttl_days: Optional[float] = None,
             source: str = "", metadata: Optional[dict] = None,
-            pinned: bool = False) -> MemoryItem:
+            pinned: bool = False,
+            valid_from: Optional[float] = None) -> MemoryItem:
         if not isinstance(content, str):
             raise ValueError("content must be a string")
         if not isinstance(namespace, str) or not namespace.strip():
@@ -178,7 +201,7 @@ class AgentMemory:
             source=source, metadata=dict(metadata or {}),
             created_at=now, updated_at=now,
             expires_at=(now + ttl_days * 86400) if ttl_days else None,
-            pinned=bool(pinned))
+            pinned=bool(pinned), valid_from=valid_from)
         for _ in range(5):
             try:
                 self._insert(item)
@@ -190,12 +213,27 @@ class AgentMemory:
 
     def _insert(self, item: MemoryItem, commit: bool = True) -> None:
         self._conn.execute(
-            "INSERT INTO memories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO memories (id,content,kind,namespace,tags,"
+            "importance,source,metadata,status,supersedes_id,"
+            "superseded_by_id,created_at,updated_at,expires_at,"
+            "access_count,pinned,valid_from) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item.id, item.content, item.kind, item.namespace,
              json.dumps(item.tags), item.importance, item.source,
              json.dumps(item.metadata), item.status, item.supersedes_id,
              item.superseded_by_id, item.created_at, item.updated_at,
-             item.expires_at, item.access_count, int(item.pinned)))
+             item.expires_at, item.access_count, int(item.pinned),
+             item.valid_from))
+        if self.embedder is not None:
+            vec = self.embedder.embed([item.content])[0]
+            require(len(vec) == self.embedder.dim,
+                    "embedder returned wrong dimension")
+            self._conn.execute(
+                "INSERT OR REPLACE INTO memory_embeddings "
+                "VALUES (?,?,?,?,?,?)",
+                (item.id, self.embedder.model_id, len(vec),
+                 pack_vector(vec), pack_vector(sketch(normalize(vec))),
+                 item.updated_at))
         tokens = tokenize(item.content) | set(item.tags)
         self._conn.executemany(
             "INSERT OR IGNORE INTO memory_tokens VALUES (?,?)",
@@ -289,6 +327,9 @@ class AgentMemory:
             "UPDATE memories SET supersedes_id=NULL WHERE supersedes_id=?",
             (memory_id,))
         self._conn.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+        self._conn.execute(
+            "DELETE FROM memory_embeddings WHERE memory_id=?",
+            (memory_id,))
         self._conn.execute("DELETE FROM memory_tokens WHERE memory_id=?",
                            (memory_id,))
         self._conn.commit()
@@ -355,7 +396,7 @@ class AgentMemory:
             superseded_by_id=row["superseded_by_id"],
             created_at=row["created_at"], updated_at=row["updated_at"],
             expires_at=row["expires_at"], access_count=row["access_count"],
-            pinned=bool(row["pinned"]))
+            pinned=bool(row["pinned"]), valid_from=row["valid_from"])
 
     def _indexed_tokens(self, memory_id: str) -> set[str]:
         return {r[0] for r in self._conn.execute(
@@ -370,7 +411,9 @@ class AgentMemory:
                kind: Optional[str] = None, limit: int = 10,
                half_life_days: float = 30.0, include_superseded: bool = False,
                weights: tuple[float, float, float] = (0.6, 0.25, 0.15),
-               touch: bool = False) -> list[MemoryItem]:
+               touch: bool = False,
+               semantic: bool = True,
+               as_of: Optional[float] = None) -> list[MemoryItem]:
         """Lexical retrieval with explainable score breakdown.
 
         score = w_rel*relevance + w_imp*importance + w_rec*recency.
@@ -394,8 +437,9 @@ class AgentMemory:
             f"SELECT m.*, COUNT(DISTINCT t.token) AS matched "
             f"FROM memories m JOIN memory_tokens t ON t.memory_id=m.id "
             f"WHERE t.token IN ({placeholders}) AND m.namespace=? "
-            f"GROUP BY m.id",
-            (*q_tokens, namespace)).fetchall()
+            f"GROUP BY m.id ORDER BY matched DESC, m.updated_at DESC "
+            f"LIMIT ?",
+            (*q_tokens, namespace, max(limit * 10, 500))).fetchall()
         now = time.time()
         scored = []
         for row in rows:
@@ -406,12 +450,24 @@ class AgentMemory:
                 continue
             if kind and item.kind != kind:
                 continue
+            if as_of is not None and item.valid_from is not None \
+                    and item.valid_from > as_of:
+                continue
             relevance = row["matched"] / len(q_tokens)
             item.score, item.score_parts = score_memory(
                 relevance, item.importance,
                 (now - item.updated_at) / 86400, half_life_days, weights)
+            # Deterministic reinforcement: often-recalled memories get
+            # a small capped boost, visible in score_parts.
+            usage = min(item.access_count, 20) * 0.002
+            item.score += usage
+            item.score_parts["usage"] = round(usage, 4)
             scored.append(item)
         scored.sort(key=lambda i: (-i.score, -i.updated_at))
+        if semantic and self.embedder is not None:
+            scored = self._fuse_semantic(query, scored, namespace, kind,
+                                         include_superseded, now,
+                                         half_life_days, weights)
         results = scored[:limit]
         if touch:
             for item in results:
@@ -420,6 +476,105 @@ class AgentMemory:
                     (item.id,))
             self._conn.commit()
         return results
+
+    def _fuse_semantic(self, query, lexical, namespace, kind,
+                       include_superseded, now, half_life_days, weights):
+        """RRF fusion of lexical + semantic ranks (k=60, mature default).
+
+        score_parts keeps both ranks, the cosine similarity and each
+        RRF contribution, so ranking stays auditable. Vectors from a
+        different model are never mixed in.
+        """
+        qvec = self._qcache.get(query)
+        if qvec is None:
+            qvec = normalize(self.embedder.embed([query])[0])
+            if len(self._qcache) >= 128:
+                self._qcache.clear()
+            self._qcache[query] = qvec
+        # Light scan: id + vector only; full rows fetched for top hits.
+        rows = self._conn.execute(
+            "SELECT m.id, m.status, m.kind, m.expires_at, e.vector, "
+            "e.sketch "
+            "FROM memories m "
+            "JOIN memory_embeddings e ON e.memory_id=m.id "
+            "WHERE m.namespace=? AND e.model_id=? AND e.dim=?",
+            (namespace, self.embedder.model_id,
+             self.embedder.dim)).fetchall()
+        cand = [r for r in rows
+                if (r["expires_at"] is None or r["expires_at"] > now)
+                and (r["status"] == "active" or include_superseded)
+                and (not kind or r["kind"] == kind)]
+        if len(cand) > 2000 and all(r["sketch"] for r in cand):
+            # Two-stage: 64-dim sketch scan, full-vector rerank top 200.
+            qsk = sketch(qvec)
+            cand.sort(key=lambda r: -dot_blob(qsk, r["sketch"]))
+            cand = cand[:200]
+        sem = sorted(((dot_blob(qvec, r["vector"]), r["id"])
+                      for r in cand), key=lambda t: -t[0])
+        by_id = {i.id: i for i in lexical}
+        fused = {}
+        for rank, item in enumerate(lexical, 1):
+            fused[item.id] = {"item": item, "lexical_rank": rank,
+                              "semantic_rank": None, "similarity": None,
+                              "rrf": 1.0 / (60 + rank)}
+        for rank, (sim, mid) in enumerate(sem[:50], 1):
+            item = by_id.get(mid) or self.get(mid)
+            if item is None:
+                continue
+            entry = fused.setdefault(item.id, {
+                "item": item, "lexical_rank": None,
+                "semantic_rank": None, "similarity": None, "rrf": 0.0})
+            entry["semantic_rank"] = rank
+            entry["similarity"] = round(sim, 4)
+            entry["rrf"] += 1.0 / (60 + rank)
+            if item.id not in by_id:  # semantic-only hit: base parts
+                it = entry["item"]
+                it.score, it.score_parts = score_memory(
+                    0.0, it.importance, (now - it.updated_at) / 86400,
+                    half_life_days, weights)
+        out = []
+        for entry in fused.values():
+            it = entry["item"]
+            it.score_parts = {**it.score_parts,
+                              "lexical_rank": entry["lexical_rank"],
+                              "semantic_rank": entry["semantic_rank"],
+                              "semantic_similarity": entry["similarity"],
+                              "rrf": round(entry["rrf"], 6)}
+            it.score = entry["rrf"]
+            out.append(it)
+        out.sort(key=lambda i: (-i.score, -i.updated_at))
+        return out
+
+    @_locked
+    def semantic_status(self) -> dict:
+        total = self._conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE status='active'"
+        ).fetchone()[0]
+        embedded = self._conn.execute(
+            "SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
+        return {"enabled": self.embedder is not None,
+                "model_id": getattr(self.embedder, "model_id", None),
+                "embedded": embedded, "active_memories": total}
+
+    @_locked
+    def reindex_embeddings(self) -> int:
+        """(Re)embed every memory with the current provider."""
+        require(self.embedder is not None, "no embedder configured")
+        rows = self._conn.execute(
+            "SELECT id, content FROM memories").fetchall()
+        now = time.time()
+        for i in range(0, len(rows), 64):
+            batch = rows[i:i + 64]
+            vecs = self.embedder.embed([r["content"] for r in batch])
+            for r, vec in zip(batch, vecs):
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO memory_embeddings "
+                    "VALUES (?,?,?,?,?,?)",
+                    (r["id"], self.embedder.model_id, len(vec),
+                     pack_vector(vec),
+                     pack_vector(sketch(normalize(vec))), now))
+        self._conn.commit()
+        return len(rows)
 
     @_locked
     def recent(self, *, namespace: str = "default",
@@ -514,6 +669,67 @@ class AgentMemory:
         return pairs
 
     @_locked
+    @_locked
+    def record_feedback(self, memory_id: str, helpful: bool) -> bool:
+        """Record recall feedback locally. Never auto-changes weights
+        or facts; stats() exposes the aggregate for human review."""
+        if self.get(memory_id) is None:
+            return False
+        self._conn.execute(
+            "INSERT INTO memory_feedback VALUES (?,?,?)",
+            (memory_id, int(bool(helpful)), time.time()))
+        self._conn.commit()
+        return True
+
+    @_locked
+    def similar(self, memory_id: str, *, limit: int = 5,
+                threshold: float = 0.8) -> list[dict]:
+        """Near-duplicate / related memories by semantic similarity.
+        Report only — merging stays an explicit human/agent decision."""
+        require(self.embedder is not None, "no embedder configured")
+        row = self._conn.execute(
+            "SELECT vector FROM memory_embeddings WHERE memory_id=? "
+            "AND model_id=?", (memory_id, self.embedder.model_id)
+        ).fetchone()
+        if row is None:
+            return []
+        from .semantic import unpack_vector
+        qvec = unpack_vector(row["vector"])  # already normalized
+        out = []
+        for r in self._conn.execute(
+                "SELECT e.memory_id, e.vector, m.content FROM "
+                "memory_embeddings e JOIN memories m "
+                "ON m.id=e.memory_id WHERE e.model_id=? "
+                "AND e.memory_id!=? AND m.status='active'",
+                (self.embedder.model_id, memory_id)):
+            sim = dot_blob(qvec, r["vector"])
+            if sim >= threshold:
+                out.append({"id": r["memory_id"], "content": r["content"],
+                            "similarity": round(sim, 4)})
+        out.sort(key=lambda d: -d["similarity"])
+        return out[:limit]
+
+    @_locked
+    def export_markdown(self, *, namespace: Optional[str] = None) -> str:
+        """Human-readable audit snapshot. Export only — the SQLite
+        store stays the single source of truth, no dual-write."""
+        sql = ("SELECT * FROM memories WHERE status='active'")
+        args: tuple = ()
+        if namespace is not None:
+            sql += " AND namespace=?"
+            args = (namespace,)
+        rows = self._conn.execute(
+            sql + " ORDER BY namespace, kind, created_at", args).fetchall()
+        lines = ["# Memory audit snapshot", ""]
+        for r in rows:
+            item = self._row_to_item(r)
+            pin = " 📌" if item.pinned else ""
+            lines.append(f"- [{item.namespace}/{item.kind}]{pin} "
+                         f"{item.content}  "
+                         f"(id={item.id}, importance={item.importance}, "
+                         f"source={item.source or '-'})")
+        return "\n".join(lines) + "\n"
+
     def stats(self, *, namespace: Optional[str] = None) -> dict:
         sql = "SELECT kind, status, COUNT(*) AS n FROM memories"
         args: list = []
@@ -526,7 +742,11 @@ class AgentMemory:
         for r in self._conn.execute(sql, args):
             by_kind.setdefault(r["kind"], {})[r["status"]] = r["n"]
             total += r["n"]
-        return {"total": total, "by_kind": by_kind}
+        fb = self._conn.execute(
+            "SELECT COALESCE(SUM(helpful),0), COUNT(*) "
+            "FROM memory_feedback").fetchone()
+        return {"total": total, "by_kind": by_kind,
+                "feedback": {"helpful": fb[0], "total": fb[1]}}
 
     # ------------------------------------------------------------------- io
     @_locked
@@ -580,6 +800,9 @@ class AgentMemory:
         except Exception:
             for mid in added_ids:  # roll the whole import back
                 self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+                self._conn.execute(
+                    "DELETE FROM memory_embeddings WHERE memory_id=?",
+                    (mid,))
                 self._conn.execute(
                     "DELETE FROM memory_tokens WHERE memory_id=?", (mid,))
             self._conn.commit()
