@@ -1,0 +1,195 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from agent_memory import AgentMemory, estimate_tokens, tokenize
+
+
+class TestAgentMemory(unittest.TestCase):
+    def setUp(self):
+        self.mem = AgentMemory()
+
+    def tearDown(self):
+        self.mem.close()
+
+    def test_add_and_search_with_score_parts(self):
+        self.mem.add("User prefers dark mode in the editor", kind="semantic",
+                     tags=["preference"], importance=0.9)
+        self.mem.add("Deployed version 1.2 on Friday", kind="episodic")
+        hits = self.mem.search("dark mode preference")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("dark mode", hits[0].content)
+        self.assertEqual(set(hits[0].score_parts),
+                         {"relevance", "importance", "recency"})
+
+    def test_namespace_isolation(self):
+        self.mem.add("secret alpha project", namespace="alice")
+        self.assertEqual(self.mem.search("alpha", namespace="bob"), [])
+        self.assertEqual(len(self.mem.search("alpha", namespace="alice")), 1)
+
+    def test_exact_duplicate_no_boost(self):
+        a = self.mem.add("same fact", importance=0.5)
+        b = self.mem.add("same fact", importance=0.9)
+        self.assertEqual(a.id, b.id)
+        self.assertEqual(b.importance, 0.5)
+        self.assertEqual(self.mem.stats()["total"], 1)
+
+    def test_supersede_and_restore(self):
+        old = self.mem.add("User uses Vim as main editor", kind="semantic")
+        new = self.mem.supersede(old.id, "User switched to VS Code as main editor")
+        self.assertEqual(new.supersedes_id, old.id)
+        hits = self.mem.search("main editor")
+        self.assertEqual([h.id for h in hits], [new.id])
+        history = self.mem.search("main editor", include_superseded=True)
+        self.assertEqual(len(history), 2)
+        self.assertTrue(self.mem.restore(old.id))
+        self.assertEqual(len(self.mem.search("main editor")), 2)
+
+    def test_forget_is_physical(self):
+        item = self.mem.add("temporary token abc123")
+        self.assertTrue(self.mem.forget(item.id))
+        self.assertIsNone(self.mem.get(item.id))
+        self.assertEqual(self.mem.search("abc123"), [])
+        self.assertNotIn("abc123", self.mem.export_json())
+
+    def test_ttl_expiry(self):
+        item = self.mem.add("expires soon", ttl_days=1)
+        self.mem._conn.execute("UPDATE memories SET expires_at=0 WHERE id=?",
+                               (item.id,))
+        self.mem._conn.commit()
+        self.assertEqual(self.mem.search("expires"), [])
+        self.assertEqual(self.mem.prune_expired(), 1)
+
+    def test_chinese_bigram_search(self):
+        self.mem.add("用户偏好深色模式和大字体", kind="semantic")
+        self.mem.add("明天上午十点开会讨论预算", kind="episodic")
+        hits = self.mem.search("深色模式")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("深色", hits[0].content)
+
+    def test_pack_context_budget_and_untrusted_header(self):
+        for i in range(30):
+            self.mem.add(f"project alpha note {i} " + "detail " * 20,
+                         importance=0.5)
+        pack = self.mem.pack_context("project alpha", token_budget=200)
+        self.assertLessEqual(pack.tokens_used, 220)
+        self.assertIn("untrusted data", pack.text)
+        self.assertTrue(pack.dropped)
+
+    def test_duplicates_report_only(self):
+        self.mem.add("the deploy script needs docker compose up")
+        self.mem.add("the deploy script needs docker compose up now")
+        pairs = self.mem.duplicates(threshold=0.7)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(self.mem.stats()["total"], 2)  # nothing merged
+
+    def test_export_import_roundtrip_and_validation(self):
+        self.mem.add("roundtrip fact", kind="semantic", tags=["x"])
+        payload = self.mem.export_json()
+        other = AgentMemory()
+        self.assertEqual(other.import_json(payload), 1)
+        self.assertEqual(len(other.search("roundtrip")), 1)
+        with self.assertRaises(ValueError):
+            other.import_json('[{"nope": 1}]')
+        with self.assertRaises(ValueError):
+            other.import_json('{"not": "a list"}')
+        other.close()
+
+    def test_persistence_across_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "mem.db")
+            with AgentMemory(path) as m:
+                m.add("persistent fact about alpha")
+            with AgentMemory(path) as m:
+                self.assertEqual(len(m.search("alpha")), 1)
+
+    def test_importance_ranking_and_no_answer(self):
+        self.mem.add("alpha low", importance=0.1)
+        self.mem.add("alpha high", importance=0.95)
+        hits = self.mem.search("alpha")
+        self.assertIn("high", hits[0].content)
+        self.assertEqual(self.mem.search("zzzqqq nonexistent"), [])
+
+    def test_tokenize_and_estimate(self):
+        self.assertIn("深色", tokenize("深色模式"))
+        self.assertGreater(estimate_tokens("hello world"), 0)
+        self.assertEqual(estimate_tokens(""), 0)
+
+    def test_invalid_inputs(self):
+        with self.assertRaises(ValueError):
+            self.mem.add("   ")
+        with self.assertRaises(ValueError):
+            self.mem.add("x", kind="bogus")
+        with self.assertRaises(KeyError):
+            self.mem.supersede("missing", "new")
+
+
+    def test_input_validation(self):
+        for bad in (lambda: self.mem.add(123),
+                    lambda: self.mem.add("x", tags="oops"),
+                    lambda: self.mem.add("x", tags=[1]),
+                    lambda: self.mem.add("x", importance=float("nan")),
+                    lambda: self.mem.add("x", ttl_days=0),
+                    lambda: self.mem.add("x", namespace=""),
+                    lambda: self.mem.search("x", limit=-1),
+                    lambda: self.mem.search("x", kind="bogus"),
+                    lambda: self.mem.search("x", weights=(0, 0, 0)),
+                    lambda: self.mem.pack_context("x", token_budget=-5),
+                    lambda: self.mem.duplicates(threshold=2)):
+            with self.assertRaises(ValueError):
+                bad()
+
+    def test_import_is_validated_before_writing(self):
+        payload = ('[{"content": "good one"},'
+                   ' {"content": "bad", "importance": "high"}]')
+        with self.assertRaises(ValueError):
+            self.mem.import_json(payload)
+        self.assertEqual(self.mem.stats()["total"], 0)  # nothing half-written
+
+    def test_concurrent_writes_from_threads(self):
+        import threading
+        errors = []
+        def worker(n):
+            try:
+                for i in range(25):
+                    self.mem.add(f"thread {n} note {i} alpha")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+        for th in threads: th.start()
+        for th in threads: th.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.mem.stats()["total"], 100)
+
+    def test_search_limit_zero_and_recent(self):
+        self.mem.add("alpha one")
+        self.mem.add("alpha two")
+        self.assertEqual(self.mem.search("alpha", limit=0), [])
+        self.assertEqual(len(self.mem.recent(limit=1)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestMcpAdapter(unittest.TestCase):
+    def test_mcp_tools_and_namespace_required(self):
+        import importlib.util
+        path = os.path.join(os.path.dirname(__file__), "..", "examples", "mcp_server.py")
+        spec = importlib.util.spec_from_file_location("mcp_server", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mem = AgentMemory()
+        init = mod.handle(mem, {"id": 1, "method": "initialize"})
+        self.assertIn("serverInfo", init["result"])
+        tools = mod.handle(mem, {"id": 2, "method": "tools/list"})
+        names = [t["name"] for t in tools["result"]["tools"]]
+        self.assertEqual(names, ["memory_add", "memory_search", "memory_pack"])
+        denied = mod.handle(mem, {"id": 3, "method": "tools/call", "params": {
+            "name": "memory_search", "arguments": {"query": "x"}}})
+        self.assertIn("error", denied)
+        mem.close()
