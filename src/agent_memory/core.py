@@ -427,7 +427,7 @@ class AgentMemory:
         hits = self._search_once(query, min_similarity=min_similarity, **kwargs)
         for h in hits:
             h.score_parts.setdefault("fallback_level", 0)
-        # Confidence-gated trigger (roundtable review): empty OR weak
+        # Confidence-gated trigger (design review): empty OR weak
         # top hit (low lexical relevance and no strong semantic match).
         weak = not hits or (
             hits[0].score_parts.get("relevance", 0) < 0.34
@@ -494,7 +494,7 @@ class AgentMemory:
                 continue
             relevance = row["matched"] / len(q_tokens)
             # Stability grows only on confirmed-helpful feedback,
-            # never on mere retrieval exposure (roundtable audit:
+            # never on mere retrieval exposure (design audit:
             # exposure != successful recall, else noise self-reinforces).
             helpful = self._helpful_counts().get(item.id, 0)
             stability = 1.0 + min(math.log1p(helpful), 3.0)
