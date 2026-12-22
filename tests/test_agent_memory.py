@@ -47,7 +47,9 @@ class TestAgentMemory(unittest.TestCase):
         history = self.mem.search("main editor", include_superseded=True)
         self.assertEqual(len(history), 2)
         self.assertTrue(self.mem.restore(old.id))
-        self.assertEqual(len(self.mem.search("main editor")), 2)
+        hits = self.mem.search("main editor")
+        self.assertEqual(len(hits), 1)  # single active head after restore
+        self.assertIn("Vim", hits[0].content)
 
     def test_forget_is_physical(self):
         item = self.mem.add("temporary token abc123")
@@ -179,6 +181,63 @@ class TestAgentMemory(unittest.TestCase):
         self.mem.add("alpha two")
         self.assertEqual(self.mem.search("alpha", limit=0), [])
         self.assertEqual(len(self.mem.recent(limit=1)), 1)
+
+
+    def test_restore_cascades_downstream_chain(self):
+        a = self.mem.add("editor is vim")
+        b = self.mem.supersede(a.id, "editor is emacs")
+        c = self.mem.supersede(b.id, "editor is vscode")
+        self.assertTrue(self.mem.restore(a.id))
+        active = [i.content for i in self.mem.search("editor")]
+        self.assertEqual(active, ["editor is vim"])
+        self.assertEqual(self.mem.get(c.id).status, "superseded")
+
+    def test_forget_successor_reactivates_predecessor(self):
+        a = self.mem.add("theme is light")
+        b = self.mem.supersede(a.id, "theme is dark")
+        self.assertTrue(self.mem.forget(b.id))
+        self.assertEqual(self.mem.get(a.id).status, "active")
+        self.assertIsNone(self.mem.get(a.id).superseded_by_id)
+
+    def test_supersede_rejects_non_active_and_cross_namespace(self):
+        a = self.mem.add("fact one")
+        b = self.mem.supersede(a.id, "fact two")
+        with self.assertRaises(ValueError):
+            self.mem.supersede(a.id, "fact three")
+        with self.assertRaises(ValueError):
+            self.mem.supersede(b.id, "fact x", namespace="other")
+
+    def test_explain_and_forget_preview(self):
+        a = self.mem.add("deploy uses docker", source="chat")
+        b = self.mem.supersede(a.id, "deploy uses podman", source="chat")
+        info = self.mem.explain(b.id)
+        self.assertEqual(info["supersedes_chain"][0]["id"], a.id)
+        preview = self.mem.forget_preview(b.id)
+        self.assertEqual(preview["predecessor_reactivated"], a.id)
+        self.assertIsNone(self.mem.explain("nope"))
+
+    def test_import_atomic_on_bad_kind(self):
+        with self.assertRaises(ValueError):
+            self.mem.import_json(
+                '[{"content": "good"}, {"content": "bad", "kind": "bogus"}]')
+        self.assertEqual(self.mem.stats()["total"], 0)
+
+    def test_pinned_pack_capped_and_reported(self):
+        self.mem.add("pinned rule " + "x " * 200, pinned=True, importance=1.0)
+        self.mem.add("alpha project fact", importance=0.9)
+        pack = self.mem.pack_context("alpha project", token_budget=300)
+        self.assertTrue(any("alpha project" in i.content for i in pack.items))
+        self.assertLessEqual(pack.tokens_used, 300)
+
+    def test_two_instances_same_db(self):
+        import tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "m.db")
+        m1, m2 = AgentMemory(path), AgentMemory(path)
+        a = m1.add("shared fact alpha")
+        b = m2.supersede(a.id, "shared fact beta")
+        self.assertEqual(m1.get(a.id).status, "superseded")
+        self.assertEqual(len(m1.search("shared fact")), 1)
+        m1.close(); m2.close()
 
 
 if __name__ == "__main__":
