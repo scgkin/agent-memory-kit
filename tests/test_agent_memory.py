@@ -240,6 +240,62 @@ class TestAgentMemory(unittest.TestCase):
         m1.close(); m2.close()
 
 
+    def test_concurrent_supersede_single_winner(self):
+        import os, tempfile, threading
+        path = os.path.join(tempfile.mkdtemp(), "m.db")
+        seed = AgentMemory(path)
+        a = seed.add("shared head fact")
+        seed.close()
+        results = []
+        def worker(n):
+            m = AgentMemory(path)
+            try:
+                m.supersede(a.id, f"shared head fact v{n}")
+                results.append("ok")
+            except ValueError:
+                results.append("conflict")
+            finally:
+                m.close()
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(2)]
+        for th in threads: th.start()
+        for th in threads: th.join()
+        self.assertEqual(sorted(results), ["conflict", "ok"])
+        check = AgentMemory(path)
+        self.assertEqual(len(check.search("shared head")), 1)
+        check.close()
+
+    def test_expired_restore_stays_unsearchable(self):
+        a = self.mem.add("seasonal fact alpha", ttl_days=1)
+        b = self.mem.supersede(a.id, "seasonal fact beta")
+        self.mem._conn.execute("UPDATE memories SET expires_at=0 WHERE id=?",
+                               (a.id,))
+        self.mem._conn.commit()
+        self.assertTrue(self.mem.restore(a.id))
+        self.assertEqual(self.mem.search("seasonal fact"), [])
+        self.assertTrue(self.mem.explain(a.id)["expired"])
+
+    def test_random_operation_sequence_invariants(self):
+        import random
+        rng = random.Random(42)
+        ids = [self.mem.add(f"chain fact {i} alpha").id for i in range(5)]
+        for step in range(60):
+            op, target = rng.choice(["supersede", "restore", "forget"]), rng.choice(ids)
+            try:
+                if op == "supersede":
+                    ids.append(self.mem.supersede(
+                        target, f"chain fact step {step} alpha").id)
+                elif op == "restore":
+                    self.mem.restore(target)
+                else:
+                    self.mem.forget(target)
+            except (ValueError, KeyError):
+                pass
+            for mid in ids:  # no dangling references ever
+                item = self.mem.get(mid)
+                if item and item.superseded_by_id:
+                    self.assertIsNotNone(self.mem.get(item.superseded_by_id))
+
+
 if __name__ == "__main__":
     unittest.main()
 
