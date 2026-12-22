@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tags", default="")
     p.add_argument("--importance", type=float, default=0.5)
     p.add_argument("--source", default="")
+    p.add_argument("--pinned", action="store_true")
 
     p = sub.add_parser("search")
     p.add_argument("query")
@@ -35,6 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--budget", type=int, default=1200)
 
     p = sub.add_parser("forget")
+    p.add_argument("memory_id")
+
+    p = sub.add_parser("explain")
     p.add_argument("memory_id")
 
     p = sub.add_parser("restore")
@@ -66,7 +70,8 @@ def _run(args) -> int:
             item = mem.add(args.content, kind=args.kind,
                            namespace=args.namespace,
                            tags=[t for t in args.tags.split(",") if t],
-                           importance=args.importance, source=args.source)
+                           importance=args.importance, source=args.source,
+                           pinned=args.pinned)
             print(json.dumps(item.to_dict(), ensure_ascii=False))
         elif args.cmd == "search":
             for item in mem.search(args.query, namespace=args.namespace,
@@ -87,6 +92,10 @@ def _run(args) -> int:
             for a, b, sim in mem.duplicates(namespace=args.namespace):
                 print(f"{sim:.2f} [mem:{a.id}] {a.content!r} ~ "
                       f"[mem:{b.id}] {b.content!r}")
+        elif args.cmd == "explain":
+            info = mem.explain(args.memory_id)
+            print(json.dumps(info, ensure_ascii=False, indent=2)
+                  if info else "not found")
         elif args.cmd == "restore":
             print("restored" if mem.restore(args.memory_id) else "not superseded")
         elif args.cmd == "recent":
