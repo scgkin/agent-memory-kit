@@ -165,6 +165,15 @@ class TestAgentMemory(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.mem.stats()["total"], 100)
 
+    def test_score_memory_pure_function(self):
+        from agent_memory import score_memory
+        score, parts = score_memory(1.0, 0.5, 0.0, 30.0, (0.6, 0.25, 0.15))
+        self.assertEqual(parts, {"relevance": 1.0, "importance": 0.5,
+                                 "recency": 1.0})
+        self.assertAlmostEqual(score, 0.875)
+        older, _ = score_memory(1.0, 0.5, 30.0, 30.0, (0.6, 0.25, 0.15))
+        self.assertLess(older, score)
+
     def test_search_limit_zero_and_recent(self):
         self.mem.add("alpha one")
         self.mem.add("alpha two")
