@@ -24,7 +24,7 @@ class TestAgentMemory(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("dark mode", hits[0].content)
         self.assertEqual(set(hits[0].score_parts),
-                         {"relevance", "importance", "recency", "stability", "confirmed_helpful"})
+                         {"relevance", "importance", "recency", "stability", "confirmed_helpful", "fallback_level"})
 
     def test_namespace_isolation(self):
         self.mem.add("secret alpha project", namespace="alice")
@@ -405,6 +405,18 @@ class TestImportDedupe(unittest.TestCase):
         payload = mem.export_json()
         self.assertEqual(mem.import_json(payload), 0)  # all duplicates
         self.assertEqual(mem.import_json(payload, dedupe=False), 1)
+        mem.close()
+
+
+class TestFallback(unittest.TestCase):
+    def test_fallback_labels_and_no_forced_match(self):
+        mem = AgentMemory()
+        mem.add("项目用 PostgreSQL 数据库", tags=["proj-x"])
+        mem.add("项目部署在香港机房", tags=["proj-x"])
+        hits = mem.search("PostgreSQL")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0].score_parts["fallback_level"], 0)
+        self.assertEqual(mem.search("zzzqqq"), [])
         mem.close()
 
 
