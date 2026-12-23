@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.8
+- Secret guard (default reject): high-confidence credential shapes refused at write time, never echoed; words/placeholders/UUIDs/hashes pass; redact/off modes; import skips+counts secret items; scan_secrets() read-only report. 55 tests.
+
 ## 0.3.7
 - Fallback honesty + provenance: associative expansion requires a weak direct hit as seed; fully zero-hit queries return [] (documented, tested). Associative hits now carry score_parts provenance (seed_id/tag paths, max 8, truncated flag). Tests assert fallback_level=1 actually occurs and strong hits do not fall back. 48 tests.
 
