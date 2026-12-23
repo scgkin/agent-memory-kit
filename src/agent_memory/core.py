@@ -421,9 +421,11 @@ class AgentMemory:
     def search(self, query: str, *, fallback: bool = True,
                min_similarity: float = 0.30, **kwargs):
         """Multi-stage fallback: direct -> associative expansion.
-        Each hit is labelled fallback_level in score_parts. Below the
-        semantic similarity gate, returns [] rather than forcing a
-        match — no-answer honesty beats recall-at-any-cost."""
+        Each hit is labelled fallback_level in score_parts. Associative
+        expansion needs at least one weak direct hit as seed; a fully
+        zero-hit query returns [] (no seeding, no gate relaxation) —
+        no-answer honesty beats recall-at-any-cost. Associative hits
+        carry score_parts["provenance"]: seed/tag paths (max 8)."""
         hits = self._search_once(query, min_similarity=min_similarity, **kwargs)
         for h in hits:
             h.score_parts.setdefault("fallback_level", 0)
@@ -673,12 +675,18 @@ class AgentMemory:
                         continue
                     if tag not in nb.tags:
                         continue
-                    prev = neighbours.get(nb.id, (nb, 0.0))[1]
-                    neighbours[nb.id] = (nb, max(prev, item.score * 0.25))
-        for nb, assoc in neighbours.values():
+                    entry = neighbours.setdefault(nb.id, [nb, 0.0, []])
+                    entry[1] = max(entry[1], item.score * 0.25)
+                    path = {"seed_id": item.id, "tag": tag}
+                    if path not in entry[2]:
+                        entry[2].append(path)
+        for nb, assoc, paths in neighbours.values():
             nb.score = min(assoc, floor * 0.99) if floor > 0 else assoc
+            paths.sort(key=lambda x: (x["seed_id"], x["tag"]))
             nb.score_parts = {"association": round(nb.score, 6),
-                              "via": "shared-rare-tag"}
+                              "via": "shared-rare-tag",
+                              "provenance": paths[:8],
+                              "provenance_truncated": len(paths) > 8}
             scored.append(nb)
         scored.sort(key=lambda i: (-i.score, -i.updated_at))
         return scored
