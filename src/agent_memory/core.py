@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .scoring import estimate_tokens, score_memory, tokenize
+from .scoring import bm25_relevance, estimate_tokens, idf, score_memory, tokenize
 from .semantic import dot_blob, normalize, pack_vector, sketch
 from .validation import KINDS, check_kind, check_limit, require
 
@@ -470,16 +470,41 @@ class AgentMemory:
         if not q_tokens or limit == 0:
             return []
         placeholders = ",".join("?" * len(q_tokens))
-        # Relevance comes from the inverted index (matched-token count),
-        # never by re-tokenizing stored content.
-        # Two-phase: aggregate on the token index first (fast even when
-        # common tokens match most rows), then fetch candidate rows.
-        cand = self._conn.execute(
-            f"SELECT memory_id, COUNT(DISTINCT token) AS matched "
-            f"FROM memory_tokens WHERE token IN ({placeholders}) "
-            f"GROUP BY memory_id ORDER BY matched DESC LIMIT ?",
-            (*q_tokens, max(limit * 20, 1000))).fetchall()
-        matched_by_id = {r["memory_id"]: r["matched"] for r in cand}
+        # BM25-lite relevance from the inverted index: IDF-weighted
+        # matched terms (rare terms outweigh common ones), never by
+        # re-tokenizing stored content.
+        stats = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE namespace=?",
+            (namespace,)).fetchone()
+        doc_count = max(stats["n"], 1)
+        df = {r["token"]: r["n"] for r in self._conn.execute(
+            f"SELECT token, COUNT(*) AS n FROM memory_tokens "
+            f"WHERE token IN ({placeholders}) GROUP BY token",
+            tuple(q_tokens)).fetchall()}
+        token_idf = {t: idf(doc_count, df.get(t, 0)) for t in q_tokens}
+        query_idf = sum(token_idf.values())
+        cand_rows = self._conn.execute(
+            f"SELECT memory_id, token FROM memory_tokens "
+            f"WHERE token IN ({placeholders})", tuple(q_tokens)).fetchall()
+        matched_idf: dict = {}
+        for r in cand_rows:
+            matched_idf[r["memory_id"]] = (
+                matched_idf.get(r["memory_id"], 0.0) + token_idf[r["token"]])
+        ranked = sorted(matched_idf.items(), key=lambda kv: (-kv[1], kv[0]))
+        matched_by_id = dict(ranked[:max(limit * 20, 1000)])
+        doc_len: dict = {}
+        avg_doc_len = 1.0
+        if matched_by_id:
+            ids0 = list(matched_by_id)
+            ph0 = ",".join("?" * len(ids0))
+            doc_len = {r["memory_id"]: r["n"] for r in self._conn.execute(
+                f"SELECT memory_id, COUNT(*) AS n FROM memory_tokens "
+                f"WHERE memory_id IN ({ph0}) GROUP BY memory_id",
+                ids0).fetchall()}
+            avg_row = self._conn.execute(
+                "SELECT AVG(n) AS a FROM (SELECT COUNT(*) AS n "
+                "FROM memory_tokens GROUP BY memory_id)").fetchone()
+            avg_doc_len = avg_row["a"] or 1.0
         rows = []
         if matched_by_id:
             ids = list(matched_by_id)
@@ -488,7 +513,7 @@ class AgentMemory:
                     for r in self._conn.execute(
                         f"SELECT * FROM memories WHERE id IN ({id_ph}) "
                         f"AND namespace=?", (*ids, namespace)).fetchall()]
-            rows.sort(key=lambda r: -r["matched"])
+            rows.sort(key=lambda r: (-r["matched"], r["id"]))
         now = time.time()
         scored = []
         for row in rows:
@@ -502,7 +527,9 @@ class AgentMemory:
             if as_of is not None and item.valid_from is not None \
                     and item.valid_from > as_of:
                 continue
-            relevance = row["matched"] / len(q_tokens)
+            relevance = bm25_relevance(
+                row["matched"], query_idf,
+                doc_len.get(item.id, 1), avg_doc_len)
             # Stability grows only on confirmed-helpful feedback,
             # never on mere retrieval exposure (design audit:
             # exposure != successful recall, else noise self-reinforces).
