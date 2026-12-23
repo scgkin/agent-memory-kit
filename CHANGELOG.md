@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.6
+- BM25-lite lexical relevance: IDF-weighted matched terms + mild length normalization (b=0.35, frozen default), replacing raw matched-token counting. LongMemEval-S retrieval recall (470 questions, lexical-only): R@5 88.1% -> 94.5%, preference R@5 50% -> 80%. Retrieval recall only, not QA accuracy.
+
 ## 0.3.5
 - Stress-test fix: two-phase lexical search (token-index aggregate first); fuzzy search at 20k memories 600ms -> ~88ms p50.
 
