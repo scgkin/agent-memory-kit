@@ -34,6 +34,27 @@ def tokenize(text: str) -> set[str]:
     return tokens
 
 
+def idf(doc_count: int, doc_freq: int) -> float:
+    """BM25 IDF (Robertson), smoothed positive for small corpora."""
+    return math.log(1 + (doc_count - doc_freq + 0.5) / (doc_freq + 0.5))
+
+
+def bm25_relevance(matched_idf: float, query_idf: float,
+                   doc_len: int, avg_doc_len: float,
+                   b: float = 0.35) -> float:
+    """IDF-weighted relevance with mild length normalization.
+
+    Token index stores sets (tf=1), so this is BM25-lite: rare terms
+    outweigh common ones, long docs are mildly penalized. b is small
+    because memories are short facts, not long documents. Frozen
+    engineering default, not tuned on any benchmark subset.
+    """
+    if query_idf <= 0:
+        return 0.0
+    norm = 1.0 - b + b * (doc_len / avg_doc_len if avg_doc_len else 1.0)
+    return min(1.0, (matched_idf / query_idf) / norm)
+
+
 def score_memory(relevance: float, importance: float, age_days: float,
                  half_life_days: float,
                  weights: tuple[float, float, float]) -> tuple[float, dict]:
