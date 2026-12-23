@@ -508,3 +508,60 @@ class TestFallbackProvenance(unittest.TestCase):
         self.assertTrue(all(h.score_parts.get("fallback_level", 0) == 0
                             for h in hits))
         mem.close()
+
+class TestSecretGuard(unittest.TestCase):
+    def test_rejects_api_key_no_echo(self):
+        mem = AgentMemory()
+        with self.assertRaises(Exception) as cm:
+            mem.add("key is sk-" + "a" * 30)
+        self.assertNotIn("a" * 30, str(cm.exception))
+        mem.close()
+
+    def test_words_alone_pass(self):
+        mem = AgentMemory()
+        mem.add("I use a password manager; JWT token has three parts")
+        mem.add("commit 0123456789abcdef0123456789abcdef01234567 noted")
+        mem.close()
+
+    def test_placeholder_passes(self):
+        mem = AgentMemory()
+        mem.add("set api_key=your_api_key_here in the template")
+        mem.close()
+
+    def test_connection_string_rejected(self):
+        mem = AgentMemory()
+        with self.assertRaises(Exception):
+            mem.add("db at postgres://user:s3cretpass@host:5432/db")
+        mem.close()
+
+    def test_redact_mode(self):
+        mem = AgentMemory(secret_guard="redact")
+        item = mem.add("key is sk-" + "b" * 30 + " for staging")
+        self.assertNotIn("b" * 30, item.content)
+        self.assertIn("REDACTED", item.content)
+        mem.close()
+
+    def test_import_skips_secrets(self):
+        import json as _json
+        mem = AgentMemory()
+        n = mem.import_json(_json.dumps([
+            {"content": "normal memory"},
+            {"content": "token ghp_" + "c" * 30}]))
+        self.assertEqual(n, 1)
+        self.assertEqual(mem.last_import_skipped_secrets, 1)
+        mem.close()
+
+    def test_hex_in_credential_field_blocked(self):
+        mem = AgentMemory()
+        with self.assertRaises(Exception):
+            mem.add("password = " + "a1" * 32)
+        mem.add("checksum " + "a1" * 32 + " noted")
+        mem.close()
+
+    def test_scan_secrets_report_only(self):
+        mem = AgentMemory(secret_guard="off")
+        mem.add("old key sk-" + "d" * 30)
+        report = mem.scan_secrets()
+        self.assertEqual(len(report), 1)
+        self.assertNotIn("d" * 30, str(report))
+        mem.close()

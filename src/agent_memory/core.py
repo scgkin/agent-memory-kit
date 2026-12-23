@@ -25,6 +25,7 @@ from typing import Iterable, Optional
 
 from .scoring import bm25_relevance, estimate_tokens, idf, score_memory, tokenize
 from .semantic import dot_blob, normalize, pack_vector, sketch
+from .secrets import SecretDetected, find_secret, redact_secrets
 from .validation import KINDS, check_kind, check_limit, require
 
 STATUSES = ("active", "superseded")
@@ -82,9 +83,17 @@ def _locked(fn):
 class AgentMemory:
     """SQLite-backed long-term memory. Namespace is partitioning, not auth."""
 
-    def __init__(self, db_path: str | Path = ":memory:", embedder=None):
+    def __init__(self, db_path: str | Path = ":memory:", embedder=None,
+                 secret_guard: str = "reject"):
         """embedder: optional EmbeddingProvider for hybrid semantic
-        search. None (default) = pure lexical, zero dependencies."""
+        search. None (default) = pure lexical, zero dependencies.
+        secret_guard: "reject" (default) refuses high-confidence
+        credential shapes at write time; "redact" stores them masked;
+        "off" disables. Pattern detection lowers accidental persistence
+        risk; it cannot guarantee no secret is ever stored."""
+        require(secret_guard in ("reject", "redact", "off"),
+                "secret_guard must be 'reject', 'redact' or 'off'")
+        self.secret_guard = secret_guard
         self.embedder = embedder
         self._qcache: dict[str, list[float]] = {}
         self.db_path = str(db_path)
@@ -182,6 +191,12 @@ class AgentMemory:
                 raise ValueError("metadata must be a dict")
             json.dumps(metadata)  # fail early if not JSON-serializable
         content = content.strip()
+        if self.secret_guard != "off":
+            category = find_secret(content)
+            if category is not None:
+                if self.secret_guard == "reject":
+                    raise SecretDetected(category)
+                content = redact_secrets(content)
         if not content:
             raise ValueError("content must not be empty")
         if len(content) > MAX_CONTENT_CHARS:
@@ -946,6 +961,24 @@ class AgentMemory:
         return json.dumps(items, ensure_ascii=False, indent=2)
 
     @_locked
+    @_locked
+    def scan_secrets(self, *, namespace: Optional[str] = None) -> list[dict]:
+        """Read-only scan of stored memories for credential shapes.
+        Returns id/category/updated_at only — never the suspected
+        secret itself. Nothing is modified or deleted."""
+        rows = self._conn.execute(
+            "SELECT id, content, namespace, updated_at FROM memories "
+            "WHERE status='active'" + (" AND namespace=?" if namespace else ""),
+            (namespace,) if namespace else ()).fetchall()
+        out = []
+        for r in rows:
+            category = find_secret(r["content"])
+            if category is not None:
+                out.append({"id": r["id"], "category": category,
+                            "namespace": r["namespace"],
+                            "updated_at": r["updated_at"]})
+        return out
+
     def import_json(self, payload: str, *, dedupe: bool = True) -> int:
         data = json.loads(payload)
         if not isinstance(data, list) or len(data) > MAX_IMPORT_ITEMS:
@@ -978,6 +1011,7 @@ class AgentMemory:
                 "tags": tags, "importance": float(importance),
                 "source": str(raw.get("source", "")), "metadata": metadata}))
         added_ids = []
+        self.last_import_skipped_secrets = 0
         seen = set()
         if dedupe:
             seen = {(r["namespace"], r["kind"], r["content"].strip())
@@ -990,7 +1024,12 @@ class AgentMemory:
                 if dedupe and key in seen:
                     continue  # exact duplicate: skip, never duplicate
                 seen.add(key)
-                added_ids.append(self.add(content, **kwargs).id)
+                try:
+                    added_ids.append(self.add(content, **kwargs).id)
+                except SecretDetected:
+                    self.last_import_skipped_secrets = getattr(
+                        self, "last_import_skipped_secrets", 0) + 1
+                    continue
         except Exception:
             for mid in added_ids:  # roll the whole import back
                 self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))

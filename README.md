@@ -9,7 +9,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-48%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-56%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
@@ -166,6 +166,8 @@ Retrieval recall only — not end-to-end QA accuracy.
 - [ ] MCP adapter promoted from `examples/` after real-world feedback
 - [ ] Larger public benchmark with independently written queries
 - [ ] Validity windows (`valid_from` / `valid_until`) for time facts
+
+- 🛡️ **Secret guard (default on)** — high-confidence credential shapes (API-key prefixes, PEM private keys, JWTs, Bearer headers, connection strings, credential assignments) are refused at write time, error never echoes the secret; mere words like "token"/"password", placeholders, UUIDs and hashes pass. `secret_guard="redact"` masks instead, `"off"` disables. Imports skip secret items and count them; `scan_secrets()` reports stored suspects (id/category only). Pattern detection lowers accidental persistence risk — it cannot guarantee no secret is ever stored, and the database file itself is not encrypted.
 
 ## License
 
