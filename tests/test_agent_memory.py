@@ -478,3 +478,33 @@ class TestBM25Lite(unittest.TestCase):
         from agent_memory.scoring import idf
         self.assertGreater(idf(1, 1), 0)
         self.assertGreater(idf(100, 1), idf(100, 50))
+
+class TestFallbackProvenance(unittest.TestCase):
+    def test_zero_hit_returns_empty_no_seeding(self):
+        mem = AgentMemory()
+        mem.add("sqlite wal checkpoint notes", tags=["sqlite"])
+        self.assertEqual(mem.search("zzzqqq nonexistenttopic"), [])
+        mem.close()
+
+    def test_fallback_level_1_and_provenance(self):
+        mem = AgentMemory()
+        seed = mem.add("alpha bravo charlie delta echo foxtrot golf hotel",
+                       tags=["rarelink"])
+        mem.add("completely different words here", tags=["rarelink"])
+        hits = mem.search("alpha zzzqqq yyywww xxxvvv")
+        assoc = [h for h in hits if h.score_parts.get("fallback_level") == 1]
+        self.assertTrue(assoc, "fallback_level=1 must actually occur")
+        prov = assoc[0].score_parts["provenance"]
+        self.assertTrue(any(p["seed_id"] == seed.id and p["tag"] == "rarelink"
+                            for p in prov))
+        self.assertFalse(assoc[0].score_parts["provenance_truncated"])
+        mem.close()
+
+    def test_strong_hit_no_fallback(self):
+        mem = AgentMemory()
+        mem.add("sqlite wal checkpoint", tags=["rarelink"])
+        mem.add("other content entirely", tags=["rarelink"])
+        hits = mem.search("sqlite wal checkpoint")
+        self.assertTrue(all(h.score_parts.get("fallback_level", 0) == 0
+                            for h in hits))
+        mem.close()
