@@ -463,3 +463,18 @@ class TestBrainInspired(unittest.TestCase):
         self.assertEqual(first.metadata["salience"], 1.0)
         self.assertLess(second.metadata["salience"], 0.5)
         mem.close()
+
+class TestBM25Lite(unittest.TestCase):
+    def test_rare_term_outweighs_common(self):
+        mem = AgentMemory()
+        for i in range(20):
+            mem.add(f"common topic record number {i}")
+        mem.add("common zanzibar quirk")
+        hits = mem.search("common zanzibar")
+        self.assertIn("zanzibar", hits[0].content)
+        mem.close()
+
+    def test_idf_positive_small_corpus(self):
+        from agent_memory.scoring import idf
+        self.assertGreater(idf(1, 1), 0)
+        self.assertGreater(idf(100, 1), idf(100, 50))
