@@ -9,7 +9,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-00C2A8?style=flat-square)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-45%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-48%20passing-brightgreen?style=flat-square)
 ![CI](https://github.com/scgkin/agent-memory-kit/actions/workflows/ci.yml/badge.svg)
 
 ## Why this exists
@@ -46,7 +46,7 @@ what was borrowed from mature systems and what was deliberately cut.
 - 🧹 **Honest forgetting** — `forget()` physically deletes rows and
   index entries; `duplicates()` reports near-duplicates but never
   auto-merges
-- 🔁 **Multi-stage fallback search** — direct hits first, then associative expansion, each hit labelled `fallback_level`; semantic similarity gate prevents forced matches (no-answer stays no-answer)
+- 🔁 **Multi-stage fallback search** — direct hits first, then associative expansion from weak hits (fully zero-hit queries return [] — no seeding, no gate relaxation), each hit labelled `fallback_level`, associative hits carry seed/tag `provenance` paths; semantic similarity gate prevents forced matches
 - 🔌 **CLI + experimental MCP adapter** — stdio-only, namespace
   required, deletion deliberately not exposed to tool callers
 

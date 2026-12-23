@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.7
+- Fallback honesty + provenance: associative expansion requires a weak direct hit as seed; fully zero-hit queries return [] (documented, tested). Associative hits now carry score_parts provenance (seed_id/tag paths, max 8, truncated flag). Tests assert fallback_level=1 actually occurs and strong hits do not fall back. 48 tests.
+
 ## 0.3.6
 - BM25-lite lexical relevance: IDF-weighted matched terms + mild length normalization (b=0.35, frozen default), replacing raw matched-token counting. LongMemEval-S retrieval recall (470 questions, lexical-only): R@5 88.1% -> 94.5%, preference R@5 50% -> 80%. Retrieval recall only, not QA accuracy.
 
